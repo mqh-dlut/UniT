@@ -1,4 +1,5 @@
 # Allen Key数据训练UniT原Encoder
+#! 注意需将use_temporal_transformer和use_contact_weighted全部关闭
 
 _target_: UniT.workspace.train_vqvae_representation_workspace.TrainVqvaeRepresentationWorkspace
 base_learning_rate: 4.5e-6
@@ -10,7 +11,7 @@ shape_meta: &shape_meta
       type: rgb
 with_vq: true
 use_temporal_transformer: false # 用transformer微调就是true, 不是就是false
-use_contact_weighted: true # 是否使用接触变化加权重建model/loss
+use_contact_weighted: false # 是否使用接触变化加权重建model/loss
 contact_lambda: 1.0
 diff_scale: 0.12
 background_frame_idx: 5056
@@ -81,4 +82,4 @@ trainer:
   postfix: ""
   train: true
 save_every: 1
-max_epochs: 250
+max_epochs: 344

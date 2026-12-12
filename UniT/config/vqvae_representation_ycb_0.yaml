@@ -1,3 +1,5 @@
+# 使用YCB-Sight中index:[0]的数据进行原UniT论文结构预训练
+
 _target_: UniT.workspace.train_vqvae_representation_workspace.TrainVqvaeRepresentationWorkspace
 base_learning_rate: 4.5e-6
 
@@ -60,6 +62,7 @@ dataloader:
   shuffle: true
 gpus: '1,'
 batch_size: 32
+accumulate_grad_batches: 1
 seed: 42
 trainer:
   name: "vq_representiaon_dubug"

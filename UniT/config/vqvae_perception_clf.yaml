@@ -1,3 +1,5 @@
+# 原UniT论文的YCB-Sight分类任务
+
 name: train_vqvae_perception_clf
 _target_: UniT.workspace.train_vqvae_perception_workspace.TrainVqvaePerceptionWorkspace
 dataset_path: &dataset_path data/ycb_sight_replay_buffer/replay_buffer.zarr

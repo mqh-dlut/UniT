@@ -1,0 +1,99 @@
+# 双分支VQ-VAE测试版（基于 vqvae_representation_key.yaml）
+#! 注意marker_in_channels和second_branch_mode参数值的选择)
+#! 注意需将use_temporal_transformer和use_contact_weighted全部关闭
+
+_target_: UniT.workspace.train_vqvae_dual_branch_representation_workspace.TrainVqvaeDualBranchWorkspace
+base_learning_rate: 4.5e-6
+
+shape_meta: &shape_meta
+  obs:    
+    tactile_image:
+      shape: [3, 240, 320]
+      type: rgb
+with_vq: true
+use_temporal_transformer: false # 用transformer微调就是true, 不是就是false
+use_contact_weighted: false # 双分支第一版关闭接触加权，单独验证结构效果
+contact_lambda: 1.0
+diff_scale: 0.12
+background_frame_idx: 5056
+# baseline_ckpt: "/mnt/storage/mmm/recur_UniT/2024-08-01T15-09-47vq/checkpoints/checkpoint-epoch=342.ckpt"
+baseline_ckpt: null
+resume_ckpt: null  # 只允许恢复同结构 DualBranchVQModel 的 ckpt
+datatype: key
+model:
+  embed_dim: 3
+  n_embed: 1024
+  image_key: image              # ===================
+  surface_key: surface_image
+  marker_key: marker_image      #        新增
+  marker_in_channels: 1 # 1和3控制的是dual_branch的marker_image的通道数，1是灰度图，3是彩色图
+  fusion_scale: 0.1             # ===================
+  ddconfig:
+    double_z: False
+    z_channels: 3
+    resolution: 128
+    in_channels: 3
+    out_ch: 3
+    ch: 128
+    ch_mult: [1,1,2,4] # representation shape 16x20
+    num_res_blocks: 2
+    attn_resolutions: [16]
+    dropout: 0.0
+  lossconfig:
+    target: UniT.taming.modules.losses.vqperceptual.VQLPIPSWithDiscriminator
+    params:
+      disc_conditional: False
+      disc_in_channels: 3
+      disc_start: 10000
+      disc_weight: 0.8
+      codebook_weight: 1.0
+dataset:
+  resized_image_shape: [128,160]
+  # rgb_residual使用残差图, marker_image为3的第二版dual_branch; binary_marker是原版
+  second_branch_mode: binary_marker 
+  shape_meta:
+    obs:    
+      tactile_image:
+        shape: [3, 240, 320]
+        type: rgb
+
+  dataset_path: /mnt/storage/mmm/recur_UniT/allen_key_gelsight # data/allen_key_gelsight
+  horizon: 1 # 一条训练数据包括多少个连续时间步 1 4
+  max_train_episodes: null
+  pad_after: 1 # 前面补几帧 1 0
+  pad_before: 1 # 后面补几帧 1 0
+  seed: 42
+  val_ratio: 0
+val_dataloader:
+  batch_size: 32
+  num_workers: 8
+  persistent_workers: false
+  pin_memory: true
+  shuffle: false
+dataloader:
+  batch_size: 16 # 32
+  num_workers: 8
+  persistent_workers: false
+  pin_memory: true
+  shuffle: true
+gpus: '0,1' # 一张GPU，保留原项目字符串写法
+batch_size: 16 # 32
+accumulate_grad_batches: 1 # 后填的, 一帧填1就够了, 因为batch为16就可以跑
+seed: 42
+trainer:
+  name: "vq_representiaon_dubug"
+  resume: ""
+  base: []
+  no_test: true
+  project: null
+  debug: false
+  seed: 42
+  postfix: ""
+  train: true
+save_every: 1
+max_epochs: 344
+# smoke test：每轮只训练一个 Batch，禁用验证
+# limit_train_batches: 30
+# limit_val_batches: 0
+# num_sanity_val_steps: 0
+# save_last_n: 2

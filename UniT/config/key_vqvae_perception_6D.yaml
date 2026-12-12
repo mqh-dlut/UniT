@@ -1,13 +1,18 @@
-name: train_vqvae_perception
+# 原UniT论文6D姿态估计任务
+#!对于单分支来说, 并不会调用second_branch_mode和marker_in_channels
+
+name: train_vqvae_perception_6Dpose_baseline
 _target_: UniT.workspace.train_vqvae_perception_workspace.TrainVqvaePerceptionWorkspace
-dataset_path: &dataset_path data/6Dpose_gsmini
+dataset_path: &dataset_path /mnt/storage/mmm/recur_UniT/6Dpose_gsmini
 horizon: &horizon 1
 
 task:
   dataset:
+    # _target_: UniT.dataset.tactile_dual_branch_perception_dataset.DualBranchTactilePerceptionDataset
     _target_: UniT.dataset.tactile_perception_dataset.TactilePerceptionDataset
     data_type: "6Dpose"
     resized_image_shape: [128,160]
+    # rgb_residual使用残差图, marker_image为3的第二版dual_branch; binary_marker是原版
     shape_meta:   
       obs:    
         tactile_left_image:
@@ -18,18 +23,22 @@ task:
           type: low_dim
     dataset_path: *dataset_path
     horizon: *horizon
-    seed: 42
+    seed: 42 # 控制训练集、验证集的episode划分, 不要改
     val_ratio: 0.1
     max_train_episodes: null
 
 
 model:
+  # _target_: UniT.perception.vqvae_perception.DualBranchVqvaePerception
   _target_: UniT.perception.vqvae_perception.VqvaePerception
   task_type: "6Dpose"
   vq_model_config:
     embed_dim: 3
     n_embed: 1024
-    ckpt_path: representation_models/2024-08-01T15-09-47vq/checkpoints/checkpoint-epoch=342.ckpt
+    # ckpt_path: /mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-11-07T19-22-13dual_branch_vq_2/checkpoints/checkpoint-epoch=342.ckpt
+    # ckpt_path: /mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-10-20T13-14-08dual_branch_vq/checkpoints/checkpoint-epoch=342.ckpt
+    ckpt_path: /mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-09-29T10-30-15vq/checkpoints/checkpoint-epoch=342.ckpt
+    # ckpt_path: /mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-10-24T19-42-20dual_branch_vq_rgb_gray_ablation/checkpoints/checkpoint-epoch=342.ckpt
     ddconfig:
       double_z: False
       z_channels: 3
@@ -74,8 +83,8 @@ optimizer:
 
 training:
   device: "cuda:0"
-  seed: 42
-  resume: True
+  seed: 2026 # 可以改 42
+  resume: False # True
   lr_scheduler: cosine
   lr_warmup_steps: 500
   num_epochs: 400
@@ -89,8 +98,8 @@ training:
 
 logging:
   project: 6Dpose_benchmark
-  resume: True
-  mode: online
+  resume: False # True
+  mode: disabled
   name: ${now:%Y.%m.%d-%H.%M.%S}_${name}
   tags: ["${name}"]
   id: null
@@ -113,7 +122,7 @@ hydra:
   job:
     override_dirname: ${name}
   run:
-    dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}
+    dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}_seed${training.seed}
   sweep:
     dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}
     subdir: ${hydra.job.num}
