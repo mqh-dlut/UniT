@@ -1,3 +1,7 @@
+# TacVerse数据集、YCB数据集
+# 已改为原baseline分类代码, 数据集使用tacverse_shape_gelsightmarker_cropped/replay_buffer.zarr（RGB）
+#! 注意是否进行RGB->BGR的转换
+
 from typing import Dict
 import torch
 import numpy as np
@@ -69,6 +73,7 @@ class TactileYcbClassificationDataset(BaseImageDataset):
         if image.shape[:2] != (H, W):
             image = cv2.resize(image, (W, H))
 
+        image = image[..., [2, 1, 0]] # RGB->BGR
         # Convert to torch tensors
         image_tensor = torch.from_numpy(image) 
         label_tensor = torch.tensor(label, dtype=torch.long)
