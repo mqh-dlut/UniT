@@ -50,6 +50,13 @@ class TrainVqvaePerceptionWorkspace(BaseWorkspace):
         # configure training state
         self.optimizer = hydra.utils.instantiate(
             cfg.optimizer, params=self.model.parameters())
+        # self.optimizer = hydra.utils.instantiate(
+        #     cfg.optimizer,
+        #     params=[
+        #         p for p in self.model.parameters()
+        #         if p.requires_grad
+        #     ]
+        # )
 
         # configure training state
         self.global_step = 0
@@ -123,6 +130,10 @@ class TrainVqvaePerceptionWorkspace(BaseWorkspace):
         log_path = os.path.join(self.output_dir, 'logs.json.txt')
         with JsonLogger(log_path) as json_logger:
             for local_epoch_idx in range(cfg.training.num_epochs):
+
+                # 新增：切换为训练模式
+                self.model.train()
+
                 step_log = dict()
                 # ========= train for this epoch ==========
                 train_losses = list()
@@ -183,15 +194,96 @@ class TrainVqvaePerceptionWorkspace(BaseWorkspace):
 
                 # run validation
                 if (self.epoch % cfg.training.val_every) == 0:
+
+                    # 新增：切换为验证模式
+                    self.model.eval()
+
                     with torch.no_grad():
                         val_losses = list()
                         val_linear_losses = list()
                         val_rotation_losses = list()
+                        val_correct_sum = 0.0
+                        val_sample_count = 0
+
+                        # 为了看每类的准确率
+                        if cfg.model.get("task_type", "3Dpose") == "classification":
+                            num_classes = int(cfg.model.num_classes)
+                            val_class_correct = np.zeros(num_classes, dtype=np.int64)
+                            val_class_total = np.zeros(num_classes, dtype=np.int64)
+                        # 为了看三个方向的绝对误差、平方误差、验证样本数、标准化MSE的累计值
+                        if cfg.model.get("task_type", "3Dpose") == "force_regression":
+                            force_abs_sum = torch.zeros(3, device=device, dtype=torch.float64)
+                            force_sq_sum = torch.zeros(3, device=device, dtype=torch.float64)
+                            force_sample_count = 0
+                            force_loss_sum = 0.0
+
                         with tqdm.tqdm(val_dataloader, desc=f"Validation epoch {self.epoch}", 
                                 leave=False, mininterval=cfg.training.tqdm_interval_sec) as tepoch:
                             for batch_idx, batch in enumerate(tepoch):
                                 batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
-                                loss, linear_loss, rotation_loss = self.model.compute_loss(batch)
+                                
+                                if cfg.model.get("task_type", "3Dpose") == "classification": # 该任务根据不同的模型结构进行了判断, 是因为除了loss还有别的信息要记录
+                                    labels = batch["label"].long().view(-1)
+                                    # Dual-Branch
+                                    if "surface_image" in batch and "marker_image" in batch:
+                                        logits = self.model(
+                                            batch["surface_image"],
+                                            batch["marker_image"]
+                                        )
+                                    # 原始 UniT
+                                    else:
+                                        logits = self.model(batch["image"])
+
+                                    # 与原 compute_loss 完全相同的分类损失
+                                    loss = torch.nn.functional.cross_entropy(logits, labels)
+
+                                    predictions = logits.argmax(dim=1)
+                                    correct = predictions == labels
+                                    linear_loss = correct.float().mean()
+                                    rotation_loss = loss.new_zeros(())
+                                    labels_np = labels.cpu().numpy()
+                                    predictions_np = predictions.cpu().numpy()
+                                    correct_np = labels_np == predictions_np
+
+                                    # 统计总体 Accuracy
+                                    val_correct_sum += int(correct_np.sum())
+                                    val_sample_count += len(labels_np)
+                                    # 统计每个类别的样本数
+                                    val_class_total += np.bincount(labels_np, minlength=num_classes)
+                                    # 统计每个类别预测正确的样本数
+                                    val_class_correct += np.bincount(labels_np[correct_np], minlength=num_classes)
+                                
+                                elif cfg.model.get("task_type", "3Dpose") == "force_regression": # 该任务根据不同的模型结构进行了判断, 是因为除了loss还有别的信息要记录
+                                    target = batch["force"].float()
+                                    # 根据输入判断原始 UniT 还是 Dual-Branch
+                                    if "surface_image" in batch and "marker_image" in batch:
+                                        pred_normalized = self.model(batch["surface_image"], batch["marker_image"])
+                                    else:
+                                        pred_normalized = self.model(batch["image"])
+
+                                    # 标准化后的真实标签
+                                    target_normalized = (target - self.model.force_mean) / self.model.force_std
+                                    # 与训练时相同的标准化 MSE
+                                    loss = torch.nn.functional.mse_loss(pred_normalized, target_normalized)
+
+                                    linear_loss = loss.new_zeros(())
+                                    rotation_loss = loss.new_zeros(())
+
+                                    # 将模型预测恢复到原始力值尺度
+                                    pred_force = (pred_normalized * self.model.force_std + self.model.force_mean)
+                                    # 计算原始尺度误差
+                                    error = (pred_force - target).double()
+
+                                    batch_size = target.shape[0]
+                                    force_abs_sum += error.abs().sum(dim=0)
+                                    force_sq_sum += error.square().sum(dim=0)
+                                    force_sample_count += batch_size
+                                    force_loss_sum += loss.item() * batch_size
+
+                                else:
+                                    # 3D、6D保持不变
+                                    loss, linear_loss, rotation_loss = (self.model.compute_loss(batch))
+
                                 val_losses.append(loss)
                                 val_linear_losses.append(linear_loss)
                                 val_rotation_losses.append(rotation_loss)
@@ -206,9 +298,68 @@ class TrainVqvaePerceptionWorkspace(BaseWorkspace):
                             if "task_type" in cfg.model:
                                 if cfg.model.task_type == "classification":
                                     step_log['val_loss'] = val_loss
-                                    step_log['accuracy'] = val_linear_loss
+                                    # step_log['accuracy'] = val_linear_loss
+                                    step_log['accuracy'] = val_correct_sum / val_sample_count # 不能简单的按batch求平均
+                                    
+                                    class_names = [
+                                        "column", "cuboid", "dots",
+                                        "edge", "hexagon", "moon",
+                                        "ring", "triangles", "wave"
+                                    ]
+                                    class_acc_list = []
+                                    for i, name in enumerate(class_names):
+                                        total = int(val_class_total[i])
+                                        correct = int(val_class_correct[i])
+                                        step_log[f"val_class_count_{name}"] = total
+                                        if total == 0:
+                                            continue
+                                        acc = correct / total
+                                        class_acc_list.append(acc)
+                                        step_log[f"val_class_accuracy_{name}"] = acc
+                                        tb_writer.add_scalar(
+                                            f"val/class_accuracy/{name}",
+                                            acc,
+                                            self.epoch
+                                        )
+                                    if len(class_acc_list) == num_classes:
+                                        macro_accuracy = float(np.mean(class_acc_list))
+                                        step_log["val_macro_accuracy"] = macro_accuracy
+                                        tb_writer.add_scalar(
+                                            "val/macro_accuracy",
+                                            macro_accuracy,
+                                            self.epoch
+                                        )
+                                    else:
+                                        print(
+                                            f"警告：当前验证只包含 {len(class_acc_list)}/"
+                                            f"{num_classes} 个类别，不计算9类Macro Accuracy"
+                                        )
+
                                     tb_writer.add_scalar("val/loss", val_loss, self.epoch)
-                                    tb_writer.add_scalar("val/accuracy", val_linear_loss, self.epoch)
+                                    # tb_writer.add_scalar("val/accuracy", val_linear_loss, self.epoch)
+                                    tb_writer.add_scalar("val/accuracy", step_log["accuracy"], self.epoch)
+                                
+                                elif cfg.model.task_type == "force_regression":
+                                    if force_sample_count == 0:
+                                        raise RuntimeError("验证集为空")
+                                    mae = force_abs_sum / force_sample_count # 误差绝对值的平均
+                                    rmse = torch.sqrt(force_sq_sum / force_sample_count) # 误差平方的平均再开方(MSE开方)
+                                    overall_rmse = torch.sqrt(force_sq_sum.sum() / (3 * force_sample_count))
+
+                                    # 标准化 MSE，按样本加权汇总
+                                    step_log["val_loss"] = (force_loss_sum / force_sample_count)
+                                    # 原始尺度的综合 RMSE
+                                    step_log["val_rmse"] = overall_rmse.item()
+
+                                    tb_writer.add_scalar("val/loss", step_log["val_loss"], self.epoch)
+                                    tb_writer.add_scalar("val/rmse", step_log["val_rmse"], self.epoch)
+
+                                    for i, axis in enumerate(("fx", "fy", "fz")):
+                                        step_log[f"val_mae_{axis}"] = mae[i].item()
+                                        step_log[f"val_rmse_{axis}"] = rmse[i].item()
+                                        tb_writer.add_scalar(f"val/mae_{axis}", mae[i].item(), self.epoch)
+                                        tb_writer.add_scalar(f"val/rmse_{axis}", rmse[i].item(), self.epoch)
+
                                 elif cfg.model.task_type == "6Dpose":
                                     step_log['val_loss'] = val_loss
                                     step_log['val_linear_loss'] = val_linear_loss
@@ -237,10 +388,13 @@ class TrainVqvaePerceptionWorkspace(BaseWorkspace):
                     # We can't copy the last checkpoint here
                     # since save_checkpoint uses threads.
                     # therefore at this point the file might have been empty!
-                    topk_ckpt_path = topk_manager.get_ckpt_path(metric_dict)
-
-                    if topk_ckpt_path is not None:
-                        self.save_checkpoint(path=topk_ckpt_path)
+                    monitor_key = cfg.checkpoint.topk.monitor_key
+                    # 只有当前轮次产生了目标评价指标，
+                    # 才尝试更新最佳模型
+                    if monitor_key in metric_dict:
+                        topk_ckpt_path = topk_manager.get_ckpt_path(metric_dict)
+                        if topk_ckpt_path is not None:
+                            self.save_checkpoint(path=topk_ckpt_path)
 
                 # end of epoch
                 # log of last step is combined with validation and rollout

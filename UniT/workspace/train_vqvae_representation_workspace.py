@@ -248,7 +248,7 @@ class TrainVqvaeRepresentationWorkspace(BaseWorkspace):
         if opt.train:
             try:
                 self.trainer.fit(self.model, data) # 每一轮都会进行训练和验证, 但没传参, 并不进行验证
-                # resume_ckpt = "/mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-09-18T09-33-05temporal_vq/checkpoints/checkpoint-epoch=29.ckpt"
+                # resume_ckpt = "/mnt/nvme0n1/home/mmm/projects/UniT/representation_models/2026-10-14T09-39-16contact_weighted_vq/checkpoints/checkpoint-epoch=249.ckpt"
                 # self.trainer.fit(
                 #     self.model,
                 #     data,
