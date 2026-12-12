@@ -27,7 +27,6 @@ from torch.utils.data import DataLoader
 import zarr
 
 from UniT.dataset import dual_branch_preprocess_frozen as preprocess
-from UniT.utils.hydra_compat import migrate_legacy_targets
 
 
 PROJECT = Path(__file__).resolve().parent
@@ -343,7 +342,7 @@ def verify_arrays(plan, cache):
 
 
 def verify_readers(plan, cache):
-    config = migrate_legacy_targets(OmegaConf.load(plan.config)).task.dataset
+    config = OmegaConf.load(plan.config).task.dataset
     require(Path(config.cache_path) == plan.old_cache, f"YAML cache path mismatch: {plan.config}")
     dataset = instantiate(config, cache_path=str(cache))
     splits = [dataset, dataset.get_validation_dataset()]
