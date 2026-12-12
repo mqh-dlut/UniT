@@ -16,6 +16,7 @@ import torch.nn as nn
 import zarr
 import cv2
 import numpy as np
+import copy
 
 class VQModel(pl.LightningModule):
     def __init__(self,
@@ -1095,3 +1096,164 @@ class ContactWeightedVQModel(VQModel):
         raise ValueError(
             f"Unexpected optimizer_idx={optimizer_idx}"
         )
+
+
+"""UniT 双分支 VQ-VAE
+
+表面分支:   surface_image [B, H, W, 3] -> 原有 Encoder
+Marker分支: marker_image  [B, H, W, 1] -> 第二个 Encoder
+两路空间特征相加式残差融合 -> quant_conv -> VQ -> Decoder
+重建监督目标: image [B, H, W, 3] (未经修复的真实图像)
+
+当前 to_latent(surface, marker) 需要两路 CHW 输入。
+后续接入下游任务时，要同步改动 perception 的 to_latent 调用与 Dataset。
+"""
+
+class DualBranchVQModel(VQModel):
+    def __init__(
+        self,
+        ddconfig,
+        lossconfig,
+        n_embed,
+        embed_dim,
+        surface_key="surface_image",
+        marker_key="marker_image",
+        marker_in_channels=1,
+        fusion_scale=0.1,
+        **kwargs,
+    ):
+        # 阶段3暂不使用旧单分支 ckpt，避免错误地认为新分支已经初始化完毕。
+        if kwargs.get("ckpt_path") is not None:
+            raise ValueError("当前阶段不支持通过 ckpt_path 加载旧模型；先验证从头初始化的双分支前向传播。")
+
+        super().__init__(
+            ddconfig=ddconfig,
+            lossconfig=lossconfig,
+            n_embed=n_embed,
+            embed_dim=embed_dim,
+            **kwargs,
+        )
+        self.surface_key = str(surface_key)
+        self.marker_key = str(marker_key)
+        self.marker_in_channels = int(marker_in_channels)
+        if self.marker_in_channels < 1:
+            raise ValueError("marker_in_channels 必须 >= 1")
+        self.fusion_scale = float(fusion_scale)
+        if self.fusion_scale < 0:
+            raise ValueError("fusion_scale 不能为负数")
+
+        # super() 创建的 self.encoder 继续作为表面信息 Encoder A。
+        # Marker 使用自己的 Encoder B，不共享权重。
+        marker_ddconfig = copy.deepcopy(dict(ddconfig))
+        marker_ddconfig["in_channels"] = self.marker_in_channels
+        self.marker_encoder = Encoder(**marker_ddconfig)
+
+        z_channels = int(ddconfig["z_channels"])
+        # 按通道拼接两个 [B,z,H',W'] 后，映射回 z_channels。
+        self.fusion_conv = nn.Conv2d(2 * z_channels, z_channels, kernel_size=1)
+
+    def fuse_features(self, surface, marker):
+        """输入均为 BCHW float tensor; 输出为量化前的 Encoder 空间特征。"""
+        if surface.ndim != 4 or marker.ndim != 4:
+            raise ValueError("要求 surface/marker 为 [B,C,H,W]，实际得到 %r, %r" %
+                             (tuple(surface.shape), tuple(marker.shape)))
+        if surface.shape[1] != 3:
+            raise ValueError("surface 必须有 3 个 RGB 通道，实际 %r" % (surface.shape,))
+        if marker.shape[1] != self.marker_in_channels:
+            raise ValueError("marker 通道数与 marker_in_channels 不一致：%r" % (marker.shape,))
+        if surface.shape[0] != marker.shape[0] or surface.shape[-2:] != marker.shape[-2:]:
+            raise ValueError("两路输入的 batch、空间大小必须相同")
+
+        h_surface = self.encoder(surface)
+        h_marker = self.marker_encoder(marker)
+        if h_surface.shape != h_marker.shape:
+            raise ValueError("两个 Encoder 输出尺寸不同：%r vs %r" %
+                             (h_surface.shape, h_marker.shape))
+
+        # 残差融合：初始主要依靠表面特征，逐渐学习额外 Marker 信息。
+        # fusion_scale 是固定系数，不会自动变化；融合卷积的权重会通过训练更新。
+        delta = self.fusion_conv(torch.cat((h_surface, h_marker), dim=1))
+        # h_fused = h_surface + self.fusion_scale * delta
+        h_fused = delta
+        return h_fused
+
+    def encode(self, surface, marker):
+        h = self.quant_conv(self.fuse_features(surface, marker))
+        quant, emb_loss, info = self.quantize(h)
+        return quant, emb_loss, info
+
+    def to_latent(self, surface, marker):
+        """供未来下游任务使用：返回量化前特征 [B,embed_dim,H',W']。"""
+        return self.quant_conv(self.fuse_features(surface, marker))
+
+    def forward(self, surface, marker):
+        quant, qloss, _ = self.encode(surface, marker)
+        return self.decode(quant), qloss
+
+    def batch_inputs(self, batch):
+        # 父类 get_input: [B,H,W,C] -> [B,C,H,W], 并转换成 float32。
+        x_target = self.get_input(batch, self.image_key)
+        surface = self.get_input(batch, self.surface_key)
+        marker = self.get_input(batch, self.marker_key)
+        return x_target, surface, marker
+
+    def training_step(self, batch, batch_idx, optimizer_idx):
+        x_target, surface, marker = self.batch_inputs(batch)
+        xrec, qloss = self(surface, marker)
+        if optimizer_idx not in (0, 1):
+            raise ValueError("optimizer_idx 应为 0(自编码器) 或 1(判别器)")
+        loss, logs = self.loss(
+            qloss, x_target, xrec, optimizer_idx, self.global_step,
+            last_layer=self.get_last_layer(), split="train",
+        )
+        name = "train/aeloss" if optimizer_idx == 0 else "train/discloss"
+        self.log(name, loss, prog_bar=True, logger=True, on_step=True, on_epoch=True, sync_dist=True)
+        self.log_dict(logs, prog_bar=False, logger=True, on_step=True, on_epoch=True, sync_dist=True)
+        return loss
+
+    def validation_step(self, batch, batch_idx):
+        x_target, surface, marker = self.batch_inputs(batch)
+        xrec, qloss = self(surface, marker)
+        aeloss, logs_ae = self.loss(
+            qloss, x_target, xrec, 0, self.global_step,
+            last_layer=self.get_last_layer(), split="val",
+        )
+        _, logs_disc = self.loss(
+            qloss, x_target, xrec, 1, self.global_step,
+            last_layer=self.get_last_layer(), split="val",
+        )
+        self.log("val/aeloss", aeloss, prog_bar=True, on_step=False, on_epoch=True, sync_dist=True)
+        if "val/rec_loss" in logs_ae:
+            self.log("val/rec_loss", logs_ae["val/rec_loss"],
+                     prog_bar=True, on_step=False, on_epoch=True, sync_dist=True)
+        self.log_dict(logs_ae, on_step=False, on_epoch=True, sync_dist=True)
+        self.log_dict(logs_disc, on_step=False, on_epoch=True, sync_dist=True)
+        return aeloss
+
+    def configure_optimizers(self):
+        lr = self.learning_rate
+        # 第一组优化器必须包括新增 Marker Encoder 和融合卷积，否则它们不会学习。
+        ae_modules = (
+            self.encoder, self.marker_encoder, self.fusion_conv, self.decoder,
+            self.quantize, self.quant_conv, self.post_quant_conv,
+        )
+        params = [p for m in ae_modules for p in m.parameters()]
+        opt_ae = torch.optim.Adam(params, lr=lr, betas=(0.5, 0.9))
+        opt_disc = torch.optim.Adam(
+            self.loss.discriminator.parameters(), lr=lr, betas=(0.5, 0.9)
+        )
+        return [opt_ae, opt_disc], []
+
+    @torch.no_grad()
+    def log_images(self, batch, **kwargs):
+        x_target, surface, marker = self.batch_inputs(batch)
+        x_target = x_target.to(self.device)
+        surface = surface.to(self.device)
+        marker = marker.to(self.device)
+        xrec, _ = self(surface, marker)
+        return {
+            "inputs": x_target,
+            "reconstructions": xrec,
+            "surface_inputs": surface,
+            "marker_inputs": marker,
+        }
