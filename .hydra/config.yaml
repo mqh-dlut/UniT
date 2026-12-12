@@ -1,4 +1,4 @@
-_target_: UniT.workspace.train_vqvae_representation_workspace.TrainVqvaeRepresentationWorkspace
+_target_: UniT.workspace.train_vqvae_dual_branch_representation_workspace.TrainVqvaeDualBranchWorkspace
 base_learning_rate: 4.5e-06
 shape_meta:
   obs:
@@ -10,15 +10,21 @@ shape_meta:
       type: rgb
 with_vq: true
 use_temporal_transformer: false
-use_contact_weighted: true
+use_contact_weighted: false
 contact_lambda: 1.0
 diff_scale: 0.12
 background_frame_idx: 5056
 baseline_ckpt: null
+resume_ckpt: null
 datatype: key
 model:
   embed_dim: 3
   n_embed: 1024
+  image_key: image
+  surface_key: surface_image
+  marker_key: marker_image
+  marker_in_channels: 3
+  fusion_scale: 0.1
   ddconfig:
     double_z: false
     z_channels: 3
@@ -47,6 +53,7 @@ dataset:
   resized_image_shape:
   - 128
   - 160
+  second_branch_mode: rgb_residual
   shape_meta:
     obs:
       tactile_image:
@@ -89,4 +96,4 @@ trainer:
   postfix: ''
   train: true
 save_every: 1
-max_epochs: 250
+max_epochs: 344

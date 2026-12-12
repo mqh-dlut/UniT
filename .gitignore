@@ -4,6 +4,7 @@ lightning_logs/
 third_party/
 representation_models/
 __pycache__/
+scripts/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

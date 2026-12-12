@@ -63,7 +63,7 @@ Please note that the pretrained representation is based on the GelSight Mini wit
 
 
 ## Tactile Perception Training
-All logs from tactile perception training will be uploaded to wandb. Login to [wandb](https://wandb.ai) (if you haven't already)
+For configurations with online logging enabled, log in to [wandb](https://wandb.ai).
 ```console
 $ wandb login
 ```
@@ -81,7 +81,37 @@ Note that each job need to create a new folder to save the outputs. You don't ne
 
 Please ensure that the path to the pretrained VQVAE is specified in the YAML configuration file. You may use our provided pretrained representation model available [here](https://drive.google.com/drive/u/0/folders/1h7LEpv7DFSN3-MpCDPeyHbNRfPuVBqTL), or alternatively, you can train your own representation models using either our released data or your own dataset.
 
-Similary, you can run other config files to launch in-hand 3D pose and 6D pose estimation training with all different methods.
+Run the configurations below from the project root with `python train.py --config-name=<file>.yaml`.
+Hydra loads the file from `UniT/config`. These configurations use a fixed data split and
+accept a training seed of 42 or 2026. Each configuration writes to a timestamped run
+directory. Override `hydra.run.dir` with a fresh directory if you need a fixed output path.
+
+| Task | UniT baseline | Surface–Marker Dual Branch |
+| --- | --- | --- |
+| 3D rotation | `key_vqvae_perception.yaml` | `key_vqvae_perception_3d_dual_branch.yaml` |
+| 6D pose | `key_vqvae_perception_6D.yaml` | `key_vqvae_perception_6D_dual_branch.yaml` |
+| TacVerse shape classification | `vqvae_perception_clf_baseline.yaml` | `vqvae_perception_clf_dual_branch.yaml` |
+| TacVerse force regression | `vqvae_perception_force_regression_baseline.yaml` | `vqvae_perception_force_regression_dual_branch.yaml` |
+
+```bash
+python train.py --config-name=key_vqvae_perception_6D_dual_branch.yaml training.seed=42 training.device=cuda:0
+python train.py --config-name=vqvae_perception_clf_baseline.yaml training.seed=2026 training.device=cuda:0
+```
+
+The 3D and 6D Dual Branch configurations split the original tactile images into Surface
+and binary Marker images during loading. The two TacVerse classification configurations
+read the same cropped replay buffer. The baseline converts the original image to BGR.
+The Dual Branch configuration splits the RGB image on demand and converts Surface to BGR.
+The force configurations read the retained cropped cache and convert their three-channel
+model inputs to BGR.
+
+Training and end-of-run metric summaries are handled by the `UniT` package. The older
+experiment directories retain their resolved configurations under `.hydra/config.yaml`.
+Saved configurations in this workspace use current model, dataset and workspace target
+names. For migrated runs, the original snapshot is kept next to it as `config.yaml.original`.
+The historical 3D Dual Branch runs did not save a complete source snapshot, so rerunning the
+same parameters may produce different metrics. Other pose and classification methods keep
+their own configurations.
 
 For classification on [YCB-Sight](https://github.com/Robo-Touch/YCB-Sight), train representations on YCB-Sight first. For example, to train UniT representation with `master_chef_can`, run
 ```console
